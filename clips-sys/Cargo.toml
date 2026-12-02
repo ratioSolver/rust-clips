@@ -5,5 +5,5 @@ edition = "2024"
 links = "clips"
 
 [build-dependencies]
-bindgen = "0.72.1"
+bindgen = "0.73.2"
 cc = "1.0.50"
