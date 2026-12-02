@@ -29,6 +29,7 @@ impl Drop for EnvironmentInner {
     }
 }
 
+#[derive(Debug)]
 pub struct Environment {
     inner: Rc<EnvironmentInner>,
 }
@@ -68,7 +69,7 @@ impl Environment {
     /// # Errors
     ///
     /// Returns `ClipsError::FactModifierError` if the fact cannot be modified.
-    pub fn fact_modifier<'env>(&'env mut self, fact: &fact::Fact) -> Result<FactModifier<'env>, ClipsError> {
+    pub fn fact_modifier<'env>(&'env mut self, fact: &Fact) -> Result<FactModifier<'env>, ClipsError> {
         if !Rc::ptr_eq(&self.inner, &fact.env) {
             return Err(ClipsError::EnvironmentMismatchError);
         }
@@ -110,6 +111,41 @@ impl Environment {
         }
     }
 
+    /// Registers a user-defined function (UDF) in the environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Function name as callable from CLIPS
+    /// * `return_types` - Expected return types for the function
+    /// * `min_args` - Minimum number of arguments
+    /// * `max_args` - Maximum number of arguments
+    /// * `arg_types` - Expected argument types for each argument position
+    /// * `function` - Rust closure implementing the function
+    ///
+    /// # Errors
+    ///
+    /// Returns various `ClipsError` variants if the UDF registration fails.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.add_udf(
+    ///     "double",
+    ///     vec![Type(Type::VOID), Type(Type::INTEGER)],
+    ///     1,
+    ///     1,
+    ///     vec![vec![Type(Type::INTEGER)]],
+    ///     |_env, ctx| {
+    ///         if let Some(ClipsValue::Integer(n)) = ctx.get_next_argument(Type(Type::INTEGER)) {
+    ///             ClipsValue::Integer(n * 2)
+    ///         } else {
+    ///             ClipsValue::Void()
+    ///         }
+    ///     },
+    /// ).unwrap();
+    /// ```
     pub fn add_udf<F>(&mut self, name: &str, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, function: F) -> Result<(), ClipsError>
     where
         F: Fn(&mut UdfEnv<'_>, &mut UDFContext) -> ClipsValue + 'static,
@@ -306,5 +342,372 @@ impl fmt::Display for ClipsError {
             ClipsError::InvalidPathError => write!(f, "Path is not valid UTF-8"),
             ClipsError::EnvironmentMismatchError => write!(f, "Object belongs to a different CLIPS environment"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn test_environment_creation() {
+        let env = Environment::new();
+        assert!(env.is_ok());
+    }
+
+    #[test]
+    fn test_environment_clear() {
+        let mut env = Environment::new().unwrap();
+        let result = env.clear();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_load_from_string() {
+        let mut env = Environment::new().unwrap();
+        let result = env.load_from_str("(deftemplate test_deftemplate)");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_load_from_string_error() {
+        let mut env = Environment::new().unwrap();
+        let result = env.load_from_str("(deftemplate test_deftemplate");
+        assert!(matches!(result, Err(ClipsError::LoadFromStringError(_))));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_load_from_file() {
+        let mut env = Environment::new().unwrap();
+        let result = env.load(Path::new("test.clp"));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_load_from_file_error() {
+        let mut env = Environment::new().unwrap();
+        let result = env.load(Path::new("non_existent_file.clp"));
+        assert!(matches!(result, Err(ClipsError::LoadOpenFileError(_))));
+    }
+
+    #[test]
+    fn test_run() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deffacts test_facts (initial-fact))").unwrap();
+        let result = env.run(-1);
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn test_fact_builder() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_template (slot test_slot))").unwrap();
+        let fact = env.fact_builder("test_template").unwrap().put_symbol("test_slot", "test_value").unwrap().assert();
+        assert!(fact.is_ok());
+    }
+
+    #[test]
+    fn test_fact_modifier() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_template (slot a) (slot b))").unwrap();
+
+        let fact = env.fact_builder("test_template").unwrap().put_int("a", 1).unwrap().put_symbol("b", "x").unwrap().assert().unwrap();
+
+        let updated_fact = env.fact_modifier(&fact).unwrap().put_int("a", 42).unwrap().put_symbol("b", "y").unwrap().modify();
+        assert!(updated_fact.is_ok());
+    }
+
+    #[test]
+    fn test_fact_modifier_slot_not_found() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_template (slot a))").unwrap();
+
+        let fact = env.fact_builder("test_template").unwrap().put_int("a", 1).unwrap().assert().unwrap();
+
+        let result = env.fact_modifier(&fact).unwrap().put_int("missing", 2);
+        assert!(matches!(result, Err(ClipsError::PutSlotSlotNotFoundError(_))));
+    }
+
+    #[test]
+    fn test_fact_modifier_range_error() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_range_template (slot value (type FLOAT) (range 0.0 10.0)))").unwrap();
+
+        let fact = env.fact_builder("test_range_template").unwrap().put_float("value", 5.0).unwrap().assert().unwrap();
+
+        let result = env.fact_modifier(&fact).unwrap().put_float("value", 99.0);
+        assert!(matches!(result, Err(ClipsError::PutSlotRangeError(_))));
+    }
+
+    #[test]
+    fn test_fact_modifier_allowed_values_error() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_allowed_template (slot color (allowed-symbols red green blue)))").unwrap();
+
+        let fact = env.fact_builder("test_allowed_template").unwrap().put_symbol("color", "red").unwrap().assert().unwrap();
+
+        let result = env.fact_modifier(&fact).unwrap().put_symbol("color", "yellow");
+        assert!(matches!(result, Err(ClipsError::PutSlotAllowedValuesError(_))));
+    }
+
+    #[test]
+    fn test_retract_fact() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate item (slot id))").unwrap();
+
+        let fact = env.fact_builder("item").unwrap().put_int("id", 1).unwrap().assert().unwrap();
+
+        assert!(env.retract_fact(fact).is_ok());
+    }
+
+    #[test]
+    fn test_fact_and_multifield_outlive_environment() {
+        let (fact, mf) = {
+            let mut env = Environment::new().unwrap();
+            env.load_from_str("(deftemplate item (multislot values))").unwrap();
+
+            let mf = env.multifield_builder(2).unwrap().put_int(10).put_symbol("abc").unwrap().create();
+
+            let fact = env.fact_builder("item").unwrap().put_multifield("values", &mf).unwrap().assert().unwrap();
+
+            (fact, mf)
+        };
+
+        // `env` has been dropped, but `Rc<EnvironmentInner>` keeps the environment valid until `fact` and `mf` are dropped.
+        assert_eq!(mf.len(), 2);
+        assert!(fact.to_string().contains("10 abc"));
+    }
+
+    #[test]
+    fn test_environment_mismatch() {
+        let mut env1 = Environment::new().unwrap();
+        let mut env2 = Environment::new().unwrap();
+        env1.load_from_str("(deftemplate item (multislot values))").unwrap();
+        env2.load_from_str("(deftemplate item (multislot values))").unwrap();
+
+        let mf1 = env1.multifield_builder(1).unwrap().put_int(1).create();
+        let fact1 = env1.fact_builder("item").unwrap().put_multifield("values", &mf1).unwrap().assert().unwrap();
+
+        assert!(matches!(env2.fact_builder("item").unwrap().put_multifield("values", &mf1), Err(ClipsError::EnvironmentMismatchError)));
+        assert!(matches!(env2.fact_modifier(&fact1), Err(ClipsError::EnvironmentMismatchError)));
+        assert!(matches!(env2.retract_fact(fact1), Err(ClipsError::EnvironmentMismatchError)));
+    }
+
+    #[test]
+    fn test_multifield_builder() {
+        let mut env = Environment::new().unwrap();
+        let multifield = env.multifield_builder(3).unwrap().put_int(42).put_float(3.14).put_symbol("test_symbol").unwrap().create();
+        assert!(!multifield.is_empty());
+        assert_eq!(multifield.len(), 3);
+    }
+
+    #[test]
+    fn test_add_udf() {
+        let mut env = Environment::new().unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = called.clone();
+
+        env.add_udf("test_udf", vec![Type(Type::VOID)], 0, 0, vec![], move |_env, _ctx| {
+            called_clone.store(true, Ordering::SeqCst);
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule test_rule => (test_udf))").unwrap();
+        env.run(-1);
+
+        assert!(called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_add_udf_with_args() {
+        let mut env = Environment::new().unwrap();
+        let value = Arc::new(AtomicI64::new(0));
+        let value_clone = value.clone();
+
+        env.add_udf("test_udf_args", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::INTEGER)]], move |_env, ctx| {
+            let arg = ctx.get_next_argument(Type(Type::INTEGER)).unwrap();
+            if let ClipsValue::Integer(i) = arg {
+                value_clone.store(i, Ordering::SeqCst);
+            }
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule test_rule_args => (test_udf_args 42))").unwrap();
+        env.run(-1);
+
+        assert_eq!(value.load(Ordering::SeqCst), 42);
+    }
+
+    #[test]
+    fn test_add_udf_with_multifield_argument() {
+        let mut env = Environment::new().unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let valid = Arc::new(AtomicBool::new(false));
+        let called_clone = called.clone();
+        let valid_clone = valid.clone();
+
+        env.add_udf("test_udf_multifield", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+            called_clone.store(true, Ordering::SeqCst);
+            let arg = ctx.get_next_argument(Type(Type::MULTIFIELD)).unwrap();
+            let is_valid = match arg {
+                ClipsValue::Multifield(vals) => vals.len() == 4 && matches!(vals[0], ClipsValue::Integer(1)) && matches!(vals[1], ClipsValue::Float(v) if (v - 2.5).abs() < f64::EPSILON) && matches!(vals[2], ClipsValue::Symbol(ref s) if s == "hello") && matches!(vals[3], ClipsValue::String(ref s) if s == "world"),
+                _ => false,
+            };
+            valid_clone.store(is_valid, Ordering::SeqCst);
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule test_rule_multifield => (test_udf_multifield (create$ 1 2.5 hello \"world\")))").unwrap();
+        env.run(-1);
+
+        assert!(called.load(Ordering::SeqCst));
+        assert!(valid.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_add_udf_with_empty_multifield_argument() {
+        let mut env = Environment::new().unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let len = Arc::new(AtomicUsize::new(usize::MAX));
+        let called_clone = called.clone();
+        let len_clone = len.clone();
+
+        env.add_udf("test_udf_empty_multifield", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+            called_clone.store(true, Ordering::SeqCst);
+            let arg = ctx.get_next_argument(Type(Type::MULTIFIELD)).unwrap();
+            let length = match arg {
+                ClipsValue::Multifield(vals) => vals.len(),
+                _ => usize::MAX,
+            };
+            len_clone.store(length, Ordering::SeqCst);
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule test_rule_empty_multifield => (test_udf_empty_multifield (create$)))").unwrap();
+        env.run(-1);
+
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(len.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_udf_returning_multifield() {
+        let mut env = Environment::new().unwrap();
+        let seen = Arc::new(AtomicBool::new(false));
+        let seen_clone = seen.clone();
+
+        env.add_udf("make_mf", vec![Type(Type::MULTIFIELD)], 0, 0, vec![], |_env, _ctx| ClipsValue::Multifield(vec![ClipsValue::Integer(10), ClipsValue::Multifield(vec![ClipsValue::Symbol("ok".into())])])).unwrap();
+
+        env.add_udf("check_mf", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type(Type::MULTIFIELD)) {
+                let ok = vals.len() == 2 && matches!(vals[0], ClipsValue::Integer(10)) && matches!(vals[1], ClipsValue::Symbol(ref s) if s == "ok");
+                seen_clone.store(ok, Ordering::SeqCst);
+            }
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule r => (check_mf (make_mf)))").unwrap();
+        env.run(-1);
+        assert!(seen.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_udf_multifield_subslice_from_pattern() {
+        let mut env = Environment::new().unwrap();
+        let sum = Arc::new(AtomicI64::new(-1));
+        let sum_clone = sum.clone();
+
+        env.add_udf("sum_mf", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type(Type::MULTIFIELD)) {
+                let total: i64 = vals
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        ClipsValue::Integer(n) => Some(n),
+                        _ => None,
+                    })
+                    .sum();
+                sum_clone.store(total, Ordering::SeqCst);
+            }
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str(
+            "(deftemplate nums (multislot v))
+             (deffacts init (nums (v 100 2 3 200)))
+             (defrule r (nums (v ?first $?mid ?last)) => (sum_mf $?mid))",
+        )
+        .unwrap();
+        env.reset();
+        env.run(-1);
+        assert_eq!(sum.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn test_udf_panic_does_not_abort() {
+        let mut env = Environment::new().unwrap();
+        let after = Arc::new(AtomicBool::new(false));
+        let after_clone = after.clone();
+
+        env.add_udf("boom", vec![Type(Type::VOID)], 0, 0, vec![], |_env, _ctx| {
+            panic!("simulated udf panic");
+        })
+        .unwrap();
+
+        env.add_udf("mark", vec![Type(Type::VOID)], 0, 0, vec![], move |_env, _ctx| {
+            after_clone.store(true, Ordering::SeqCst);
+            ClipsValue::Void()
+        })
+        .unwrap();
+
+        env.load_from_str("(defrule r => (boom) (mark))").unwrap();
+        env.run(-1);
+        assert!(!after.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_build() {
+        let mut env = Environment::new().unwrap();
+        let result = env.build("(deftemplate test_build_template (slot test_slot))");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_build_error() {
+        let mut env = Environment::new().unwrap();
+        let result = env.build("(deftemplate test_build_template");
+        assert!(matches!(result, Err(ClipsError::BuildParsingError(_))));
+    }
+
+    #[test]
+    fn test_put_slot_range_error() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_range_template (slot value (type FLOAT) (range 0.0 10.0)))").unwrap();
+        let result = env.fact_builder("test_range_template").unwrap().put_float("value", 99.0);
+        assert!(matches!(result, Err(ClipsError::PutSlotRangeError(_))));
+    }
+
+    #[test]
+    fn test_put_slot_allowed_values_error() {
+        let mut env = Environment::new().unwrap();
+        env.load_from_str("(deftemplate test_allowed_template (slot color (allowed-symbols red green blue)))").unwrap();
+        let result = env.fact_builder("test_allowed_template").unwrap().put_symbol("color", "yellow");
+        assert!(matches!(result, Err(ClipsError::PutSlotAllowedValuesError(_))));
+    }
+
+    #[test]
+    fn test_invalid_string_with_interior_nul() {
+        let mut env = Environment::new().unwrap();
+        assert!(matches!(env.build("(deftemplate bad\0name)"), Err(ClipsError::InvalidStringError(_))));
     }
 }
