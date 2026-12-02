@@ -368,7 +368,7 @@ impl Environment {
     ///
     /// Returns `ClipsError::LoadFromStringError` if parsing fails.
     pub fn load_from_str(&mut self, string: &str) -> Result<(), ClipsError> {
-        if unsafe { clips::LoadFromString(self.raw, string.as_ptr() as *const c_char, string.len()) } { Ok(()) } else { Err(ClipsError::LoadFromStringError(string.to_owned()).into()) }
+        if unsafe { clips::LoadFromString(self.raw, string.as_ptr() as *const c_char, string.len()) } { Ok(()) } else { Err(ClipsError::LoadFromStringError(string.to_owned())) }
     }
 
     /// Loads CLIPS constructs from a file.
@@ -387,8 +387,8 @@ impl Environment {
 
         match load_error {
             clips::LoadError_LE_NO_ERROR => Ok(()),
-            clips::LoadError_LE_OPEN_FILE_ERROR => Err(ClipsError::LoadOpenFileError(path.to_str().unwrap().to_owned()).into()),
-            clips::LoadError_LE_PARSING_ERROR => Err(ClipsError::LoadParsingError(path.to_str().unwrap().to_owned()).into()),
+            clips::LoadError_LE_OPEN_FILE_ERROR => Err(ClipsError::LoadOpenFileError(path.to_str().unwrap().to_owned())),
+            clips::LoadError_LE_PARSING_ERROR => Err(ClipsError::LoadParsingError(path.to_str().unwrap().to_owned())),
             _ => unreachable!(),
         }
     }
@@ -409,9 +409,9 @@ impl Environment {
         let build_error = unsafe { clips::Build(self.raw, construct_cstr.as_ptr() as *const c_char) };
         match build_error {
             clips::BuildError_BE_NO_ERROR => Ok(()),
-            clips::BuildError_BE_COULD_NOT_BUILD_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
-            clips::BuildError_BE_CONSTRUCT_NOT_FOUND_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
-            clips::BuildError_BE_PARSING_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
+            clips::BuildError_BE_COULD_NOT_BUILD_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned())),
+            clips::BuildError_BE_CONSTRUCT_NOT_FOUND_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned())),
+            clips::BuildError_BE_PARSING_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -460,7 +460,7 @@ impl Environment {
     pub fn fact_builder(&self, template_name: &str) -> Result<FactBuilder, ClipsError> {
         let template_name_cstr = CString::new(template_name).unwrap();
         let raw = unsafe { clips::CreateFactBuilder(self.raw, template_name_cstr.as_ptr() as *const c_char) };
-        if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned()).into()) } else { Ok(FactBuilder::new(raw)) }
+        if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned())) } else { Ok(FactBuilder::new(raw)) }
     }
 
     /// Creates a fact modifier for an existing fact.
@@ -489,7 +489,7 @@ impl Environment {
     /// ```
     pub fn fact_modifier(&self, fact: &Fact) -> Result<FactModifier, ClipsError> {
         let raw = unsafe { clips::CreateFactModifier(self.raw, fact.raw) };
-        if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError("fact".to_string()).into()) } else { Ok(FactModifier::new(raw)) }
+        if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError("fact".to_string())) } else { Ok(FactModifier::new(raw)) }
     }
 
     /// Creates a multifield builder.
@@ -503,7 +503,7 @@ impl Environment {
     /// A builder that can be used to populate multiple values.
     pub fn multifield_builder(&self, size: usize) -> Result<MultifieldBuilder, ClipsError> {
         let raw = unsafe { clips::CreateMultifieldBuilder(self.raw, size) };
-        if raw.is_null() { Err(ClipsError::MultifieldBuilderError(format!("Failed to create multifield builder with size {size}")).into()) } else { Ok(MultifieldBuilder::new(raw)) }
+        if raw.is_null() { Err(ClipsError::MultifieldBuilderError(format!("Failed to create multifield builder with size {size}"))) } else { Ok(MultifieldBuilder::new(raw)) }
     }
 
     /// Asserts a fact built with `fact_builder`.
@@ -518,7 +518,7 @@ impl Environment {
     pub fn assert_fact(&mut self, builder: FactBuilder) -> Result<Fact, ClipsError> {
         let raw = unsafe { clips::FBAssert(builder.raw) };
         if raw.is_null() {
-            Err(ClipsError::AssertFactError.into())
+            Err(ClipsError::AssertFactError)
         } else {
             unsafe { clips::RetainFact(raw) };
             Ok(Fact { env: self.raw, raw })
@@ -536,7 +536,7 @@ impl Environment {
     /// Some(fact) if modification succeeds, None if it fails.
     pub fn modify_fact(&mut self, modifier: FactModifier) -> Result<Fact, ClipsError> {
         let raw = unsafe { clips::FMModify(modifier.raw) };
-        if raw.is_null() { Err(ClipsError::AssertFactError.into()) } else { Ok(Fact::new(self.raw, raw)) }
+        if raw.is_null() { Err(ClipsError::AssertFactError) } else { Ok(Fact::new(self.raw, raw)) }
     }
 
     /// Retracts a fact from the environment.
@@ -555,7 +555,7 @@ impl Environment {
                 unsafe { clips::ReleaseFact(fact.raw) };
                 Ok(())
             }
-            clips::RetractError_RE_COULD_NOT_RETRACT_ERROR => Err(ClipsError::RetractFactError.into()),
+            clips::RetractError_RE_COULD_NOT_RETRACT_ERROR => Err(ClipsError::RetractFactError),
             _ => unreachable!(),
         }
     }
@@ -638,7 +638,12 @@ impl Multifield {
 
     /// Returns the number of elements in the multifield.
     pub fn len(&self) -> usize {
-        unsafe { (*self.raw).length as usize }
+        unsafe { (*self.raw).length }
+    }
+
+    /// Checks if the multifield is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -726,9 +731,9 @@ impl FactBuilder {
         let put_int_error = unsafe { clips::FBPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_int_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -743,9 +748,9 @@ impl FactBuilder {
         let put_float_error = unsafe { clips::FBPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_float_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -761,9 +766,9 @@ impl FactBuilder {
         let put_symbol_error = unsafe { clips::FBPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_symbol_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_ALLOWED_VALUES_ERROR => Err(ClipsError::PutSlotAllowedValuesError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_ALLOWED_VALUES_ERROR => Err(ClipsError::PutSlotAllowedValuesError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -779,8 +784,8 @@ impl FactBuilder {
         let put_string_error = unsafe { clips::FBPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_string_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -795,8 +800,8 @@ impl FactBuilder {
         let put_multifield_error = unsafe { clips::FBPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const c_char, value.raw) };
         match put_multifield_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -833,9 +838,9 @@ impl FactModifier {
         let put_int_error = unsafe { clips::FMPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_int_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -850,9 +855,9 @@ impl FactModifier {
         let put_float_error = unsafe { clips::FMPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_float_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_RANGE_ERROR => Err(ClipsError::PutSlotRangeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -868,9 +873,9 @@ impl FactModifier {
         let put_symbol_error = unsafe { clips::FMPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_symbol_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_ALLOWED_VALUES_ERROR => Err(ClipsError::PutSlotAllowedValuesError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_ALLOWED_VALUES_ERROR => Err(ClipsError::PutSlotAllowedValuesError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -886,8 +891,8 @@ impl FactModifier {
         let put_string_error = unsafe { clips::FMPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_string_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
@@ -902,8 +907,8 @@ impl FactModifier {
         let put_multifield_error = unsafe { clips::FMPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const c_char, value.raw) };
         match put_multifield_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
-            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
-            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned()).into()),
+            clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned())),
+            clips::PutSlotError_PSE_TYPE_ERROR => Err(ClipsError::PutSlotTypeError(slot_name.to_owned())),
             _ => unreachable!(),
         }
     }
