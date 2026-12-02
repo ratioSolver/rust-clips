@@ -250,6 +250,7 @@ use clips_sys::clips;
 use std::{
     ffi::{CStr, CString},
     fmt::Display,
+    os::raw::c_char,
     path::Path,
 };
 
@@ -364,7 +365,7 @@ impl Environment {
     ///
     /// Returns `ClipsError::LoadFromStringError` if parsing fails.
     pub fn load_from_str(&mut self, string: &str) -> Result<(), ClipsError> {
-        if unsafe { clips::LoadFromString(self.raw, string.as_ptr() as *const i8, string.len()) } { Ok(()) } else { Err(ClipsError::LoadFromStringError(string.to_owned()).into()) }
+        if unsafe { clips::LoadFromString(self.raw, string.as_ptr() as *const c_char, string.len()) } { Ok(()) } else { Err(ClipsError::LoadFromStringError(string.to_owned()).into()) }
     }
 
     /// Loads CLIPS constructs from a file.
@@ -379,7 +380,7 @@ impl Environment {
     /// or `ClipsError::LoadParsingError` if parsing fails.
     pub fn load(&mut self, path: &Path) -> Result<(), ClipsError> {
         let path_str = CString::new(path.to_str().unwrap()).unwrap();
-        let load_error = unsafe { clips::Load(self.raw, path_str.as_ptr() as *const i8) };
+        let load_error = unsafe { clips::Load(self.raw, path_str.as_ptr() as *const c_char) };
 
         match load_error {
             clips::LoadError_LE_NO_ERROR => Ok(()),
@@ -402,7 +403,7 @@ impl Environment {
     /// Returns `ClipsError::LoadParsingError` if the construct is invalid.
     pub fn build(&mut self, construct: &str) -> Result<(), ClipsError> {
         let construct_cstr = CString::new(construct).unwrap();
-        let build_error = unsafe { clips::Build(self.raw, construct_cstr.as_ptr() as *const i8) };
+        let build_error = unsafe { clips::Build(self.raw, construct_cstr.as_ptr() as *const c_char) };
         match build_error {
             clips::BuildError_BE_NO_ERROR => Ok(()),
             clips::BuildError_BE_PARSING_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
@@ -453,7 +454,7 @@ impl Environment {
     /// ```
     pub fn fact_builder(&self, template_name: &str) -> Result<FactBuilder, ClipsError> {
         let template_name_cstr = CString::new(template_name).unwrap();
-        let raw = unsafe { clips::CreateFactBuilder(self.raw, template_name_cstr.as_ptr() as *const i8) };
+        let raw = unsafe { clips::CreateFactBuilder(self.raw, template_name_cstr.as_ptr() as *const c_char) };
         if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned()).into()) } else { Ok(FactBuilder::new(raw)) }
     }
 
@@ -523,9 +524,9 @@ impl Environment {
     /// # Returns
     ///
     /// Some(fact) if modification succeeds, None if it fails.
-    pub fn modify_fact(&mut self, modifier: FactModifier) -> Result<(), ClipsError> {
+    pub fn modify_fact(&mut self, modifier: FactModifier) -> Result<Fact, ClipsError> {
         let raw = unsafe { clips::FMModify(modifier.raw) };
-        if raw.is_null() { Err(ClipsError::AssertFactError.into()) } else { Ok(()) }
+        if raw.is_null() { Err(ClipsError::AssertFactError.into()) } else { Ok(Fact::new(self.raw, raw)) }
     }
 
     /// Registers a user-defined function (UDF) in the environment.
@@ -639,14 +640,14 @@ impl MultifieldBuilder {
     /// Appends a symbol (unquoted string) to the multifield.
     pub fn put_symbol(self, value: &str) -> Self {
         let value_cstr = CString::new(value).unwrap();
-        unsafe { clips::MBAppendSymbol(self.raw, value_cstr.as_ptr() as *const i8) };
+        unsafe { clips::MBAppendSymbol(self.raw, value_cstr.as_ptr() as *const c_char) };
         self
     }
 
     /// Appends a string (quoted) value to the multifield.
     pub fn put_string(self, value: &str) -> Self {
         let value_cstr = CString::new(value).unwrap();
-        unsafe { clips::MBAppendString(self.raw, value_cstr.as_ptr() as *const i8) };
+        unsafe { clips::MBAppendString(self.raw, value_cstr.as_ptr() as *const c_char) };
         self
     }
 
@@ -691,7 +692,7 @@ impl FactBuilder {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_int(self, slot_name: &str, value: i64) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_int_error = unsafe { clips::FBPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const i8, value) };
+        let put_int_error = unsafe { clips::FBPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_int_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -708,7 +709,7 @@ impl FactBuilder {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_float(self, slot_name: &str, value: f64) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_float_error = unsafe { clips::FBPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const i8, value) };
+        let put_float_error = unsafe { clips::FBPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_float_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -726,7 +727,7 @@ impl FactBuilder {
     pub fn put_symbol(self, slot_name: &str, value: &str) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
         let value_cstr = CString::new(value).unwrap();
-        let put_symbol_error = unsafe { clips::FBPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const i8, value_cstr.as_ptr() as *const i8) };
+        let put_symbol_error = unsafe { clips::FBPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_symbol_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -744,7 +745,7 @@ impl FactBuilder {
     pub fn put_string(self, slot_name: &str, value: &str) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
         let value_cstr = CString::new(value).unwrap();
-        let put_string_error = unsafe { clips::FBPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const i8, value_cstr.as_ptr() as *const i8) };
+        let put_string_error = unsafe { clips::FBPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_string_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -760,7 +761,7 @@ impl FactBuilder {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_multifield(self, slot_name: &str, value: Multifield) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_multifield_error = unsafe { clips::FBPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const i8, value.raw) };
+        let put_multifield_error = unsafe { clips::FBPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const c_char, value.raw) };
         match put_multifield_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -798,7 +799,7 @@ impl FactModifier {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_int(self, slot_name: &str, value: i64) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_int_error = unsafe { clips::FMPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const i8, value) };
+        let put_int_error = unsafe { clips::FMPutSlotInteger(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_int_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -815,7 +816,7 @@ impl FactModifier {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_float(self, slot_name: &str, value: f64) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_float_error = unsafe { clips::FMPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const i8, value) };
+        let put_float_error = unsafe { clips::FMPutSlotFloat(self.raw, slot_name_cstr.as_ptr() as *const c_char, value) };
         match put_float_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -833,7 +834,7 @@ impl FactModifier {
     pub fn put_symbol(self, slot_name: &str, value: &str) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
         let value_cstr = CString::new(value).unwrap();
-        let put_symbol_error = unsafe { clips::FMPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const i8, value_cstr.as_ptr() as *const i8) };
+        let put_symbol_error = unsafe { clips::FMPutSlotSymbol(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_symbol_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -851,7 +852,7 @@ impl FactModifier {
     pub fn put_string(self, slot_name: &str, value: &str) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
         let value_cstr = CString::new(value).unwrap();
-        let put_string_error = unsafe { clips::FMPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const i8, value_cstr.as_ptr() as *const i8) };
+        let put_string_error = unsafe { clips::FMPutSlotString(self.raw, slot_name_cstr.as_ptr() as *const c_char, value_cstr.as_ptr() as *const c_char) };
         match put_string_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -867,7 +868,7 @@ impl FactModifier {
     /// Returns an error if the slot doesn't exist or the type is mismatched.
     pub fn put_multifield(self, slot_name: &str, value: Multifield) -> Result<Self, ClipsError> {
         let slot_name_cstr = CString::new(slot_name).unwrap();
-        let put_multifield_error = unsafe { clips::FMPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const i8, value.raw) };
+        let put_multifield_error = unsafe { clips::FMPutSlotMultifield(self.raw, slot_name_cstr.as_ptr() as *const c_char, value.raw) };
         match put_multifield_error {
             clips::PutSlotError_PSE_NO_ERROR => Ok(self),
             clips::PutSlotError_PSE_SLOT_NOT_FOUND_ERROR => Err(ClipsError::PutSlotSlotNotFoundError(slot_name.to_owned()).into()),
@@ -895,13 +896,17 @@ pub struct Fact {
 
 impl Fact {
     fn new(env: *mut clips::Environment, raw: *mut clips::Fact) -> Self {
+        unsafe { clips::RetainFact(raw) };
         Self { env, raw }
     }
 }
 
 impl Drop for Fact {
     fn drop(&mut self) {
-        unsafe { clips::Retract(self.raw) };
+        unsafe {
+            clips::Retract(self.raw);
+            clips::ReleaseFact(self.raw)
+        };
     }
 }
 
