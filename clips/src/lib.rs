@@ -1,3 +1,7 @@
+use crate::{
+    fact::{Fact, FactBuilder, FactModifier},
+    value::MultifieldBuilder,
+};
 use clips_sys::clips;
 use std::{
     error,
@@ -6,10 +10,8 @@ use std::{
     rc::Rc,
 };
 
-use crate::fact::{FactBuilder, FactModifier};
-
 mod fact;
-mod multifield;
+mod value;
 
 #[derive(Debug)]
 struct EnvironmentInner {
@@ -37,15 +39,70 @@ impl Environment {
         if raw.is_null() { Err(ClipsError::CreateEnvironmentError) } else { Ok(Self { inner: Rc::new(EnvironmentInner { raw }) }) }
     }
 
+    /// Creates a fact builder for the specified deftemplate.
+    ///
+    /// # Arguments
+    ///
+    /// * `template_name` - The name of the deftemplate for which to create a fact builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::DeftemplateNotFoundError` if the deftemplate does not exist in the environment.
     pub fn fact_builder<'env>(&'env mut self, template_name: &str) -> Result<FactBuilder<'env>, ClipsError> {
-        let template_name_cstr = CString::new(template_name).unwrap();
+        let template_name_cstr = CString::new(template_name)?;
         let raw = unsafe { clips::CreateFactBuilder(self.inner.raw, template_name_cstr.as_ptr()) };
         if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned())) } else { Ok(FactBuilder::new(self.inner.clone(), raw)) }
     }
 
+    /// Creates a fact modifier for the specified fact.
+    ///
+    /// # Arguments
+    ///
+    /// * `fact` - The fact to modify.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::FactModifierError` if the fact cannot be modified.
     pub fn fact_modifier<'env>(&'env mut self, fact: &fact::Fact) -> Result<FactModifier<'env>, ClipsError> {
+        if !Rc::ptr_eq(&self.inner, &fact.env) {
+            return Err(ClipsError::EnvironmentMismatchError);
+        }
         let raw = unsafe { clips::CreateFactModifier(self.inner.raw, fact.raw) };
-        if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError("Unknown".to_owned())) } else { Ok(FactModifier::new(self.inner.clone(), raw)) }
+        if raw.is_null() { Err(ClipsError::FactModifierError) } else { Ok(FactModifier::new(self.inner.clone(), raw)) }
+    }
+
+    /// Creates a multifield builder with the specified size.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - The number of elements the multifield will contain.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::MultifieldBuilderError` if the multifield builder cannot be created.
+    pub fn multifield_builder<'env>(&'env mut self, size: usize) -> Result<MultifieldBuilder<'env>, ClipsError> {
+        let raw = unsafe { clips::CreateMultifieldBuilder(self.inner.raw, size) };
+        if raw.is_null() { Err(ClipsError::MultifieldBuilderError(format!("Failed to create multifield builder with size {size}"))) } else { Ok(MultifieldBuilder::new(self.inner.clone(), raw)) }
+    }
+
+    /// Retracts a fact from the environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `fact` - The fact to retract
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` if retraction succeeds, or an error if it fails.
+    pub fn retract_fact(&mut self, fact: Fact) -> Result<(), ClipsError> {
+        if !Rc::ptr_eq(&self.inner, &fact.env) {
+            return Err(ClipsError::EnvironmentMismatchError);
+        }
+        let retract_error = unsafe { clips::Retract(fact.raw) };
+        match retract_error {
+            clips::RetractError_RE_NO_ERROR => Ok(()),
+            _ => Err(ClipsError::RetractFactError),
+        }
     }
 }
 
@@ -66,6 +123,8 @@ pub enum ClipsError {
     LoadParsingError(String),
     /// Deftemplate not found when creating a fact builder (contains the template name).
     DeftemplateNotFoundError(String),
+    /// Failed to create a fact modifier (e.g., the fact was already retracted).
+    FactModifierError,
     /// A slot was not found in a fact template (contains the slot name).
     PutSlotSlotNotFoundError(String),
     /// Type mismatch when setting a slot value (contains the slot name).
@@ -125,6 +184,7 @@ impl fmt::Display for ClipsError {
             ClipsError::LoadOpenFileError(s) => write!(f, "Failed to open file: {s}"),
             ClipsError::LoadParsingError(s) => write!(f, "Failed to parse file: {s}"),
             ClipsError::DeftemplateNotFoundError(s) => write!(f, "Deftemplate '{s}' not found"),
+            ClipsError::FactModifierError => write!(f, "Failed to create fact modifier"),
             ClipsError::PutSlotSlotNotFoundError(s) => write!(f, "Slot '{s}' not found"),
             ClipsError::PutSlotTypeError(s) => write!(f, "Type error for '{s}' slot"),
             ClipsError::PutSlotRangeError(s) => write!(f, "Range error for '{s}' slot"),

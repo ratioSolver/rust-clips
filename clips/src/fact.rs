@@ -1,6 +1,10 @@
-use crate::{ClipsError, EnvironmentInner, multifield::Multifield};
+use crate::{ClipsError, EnvironmentInner, value::Multifield};
 use clips_sys::clips;
-use std::{ffi::CString, marker::PhantomData, rc::Rc};
+use std::{
+    ffi::{self, CString},
+    marker::PhantomData,
+    rc::Rc,
+};
 
 /// A fact in the CLIPS knowledge base.
 ///
@@ -22,6 +26,18 @@ impl Fact {
 impl Drop for Fact {
     fn drop(&mut self) {
         unsafe { clips::ReleaseFact(self.raw) };
+    }
+}
+
+impl std::fmt::Display for Fact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unsafe {
+            let sb = clips::CreateStringBuilder(self.env.raw, 128);
+            clips::FactPPForm(self.raw, sb, false);
+            let res = write!(f, "{}", ffi::CStr::from_ptr((*sb).contents).to_string_lossy());
+            clips::SBDispose(sb);
+            res
+        }
     }
 }
 
