@@ -7,19 +7,25 @@ use std::{
     path::Path,
     rc::Rc,
 };
+pub use udf::{Type, UDFContext, UdfEnv};
 pub use value::{ClipsValue, Multifield, MultifieldBuilder};
 
 mod fact;
+mod udf;
 mod value;
 
 #[derive(Debug)]
 struct EnvironmentInner {
     raw: *mut clips::Environment,
+    udfs: std::cell::RefCell<Vec<*mut udf::UdfData>>,
 }
 
 impl Drop for EnvironmentInner {
     fn drop(&mut self) {
         unsafe { clips::DestroyEnvironment(self.raw) };
+        for ptr in self.udfs.borrow_mut().drain(..) {
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
     }
 }
 
@@ -35,7 +41,7 @@ impl Environment {
     /// Returns `ClipsError::CreateEnvironmentError` if the environment cannot be created.
     pub fn new() -> Result<Self, ClipsError> {
         let raw = unsafe { clips::CreateEnvironment() };
-        if raw.is_null() { Err(ClipsError::CreateEnvironmentError) } else { Ok(Self { inner: Rc::new(EnvironmentInner { raw }) }) }
+        if raw.is_null() { Err(ClipsError::CreateEnvironmentError) } else { Ok(Self { inner: Rc::new(EnvironmentInner { raw, udfs: std::cell::RefCell::new(Vec::new()) }) }) }
     }
 
     /// Creates a fact builder for the specified deftemplate.
@@ -102,6 +108,13 @@ impl Environment {
             clips::RetractError_RE_NO_ERROR => Ok(()),
             _ => Err(ClipsError::RetractFactError),
         }
+    }
+
+    pub fn add_udf<F>(&mut self, name: &str, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, function: F) -> Result<(), ClipsError>
+    where
+        F: Fn(&mut UdfEnv<'_>, &mut UDFContext) -> ClipsValue + 'static,
+    {
+        udf::register_udf(&self.inner, name, return_types, min_args, max_args, arg_types, function)
     }
 
     /// Clears all constructs (facts, rules, templates) from the environment.
