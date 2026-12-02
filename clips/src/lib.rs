@@ -1,14 +1,13 @@
-use crate::{
-    fact::{Fact, FactBuilder, FactModifier},
-    value::MultifieldBuilder,
-};
 use clips_sys::clips;
+pub use fact::{Fact, FactBuilder, FactModifier};
 use std::{
     error,
-    ffi::{self, CString},
+    ffi::{self, CString, c_char},
     fmt,
+    path::Path,
     rc::Rc,
 };
+pub use value::{ClipsValue, Multifield, MultifieldBuilder};
 
 mod fact;
 mod value;
@@ -104,6 +103,95 @@ impl Environment {
             _ => Err(ClipsError::RetractFactError),
         }
     }
+
+    /// Clears all constructs (facts, rules, templates) from the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::ClearError` if the clear operation fails.
+    pub fn clear(&mut self) -> Result<(), ClipsError> {
+        if unsafe { clips::Clear(self.inner.raw) } { Ok(()) } else { Err(ClipsError::ClearError) }
+    }
+
+    /// Loads CLIPS constructs from a string.
+    ///
+    /// # Arguments
+    ///
+    /// * `string` - A CLIPS language string containing deftemplate, defrule, or other constructs
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::LoadFromStringError` if parsing fails.
+    pub fn load_from_str(&mut self, string: &str) -> Result<(), ClipsError> {
+        if unsafe { clips::LoadFromString(self.inner.raw, string.as_ptr() as *const c_char, string.len()) } { Ok(()) } else { Err(ClipsError::LoadFromStringError(string.to_owned())) }
+    }
+
+    /// Loads CLIPS constructs from a file.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Path to the CLIPS file
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::InvalidPathError` if the path is not valid UTF-8,
+    /// `ClipsError::InvalidStringError` if it contains an interior NUL byte,
+    /// `ClipsError::LoadOpenFileError` if the file cannot be opened,
+    /// or `ClipsError::LoadParsingError` if parsing fails.
+    pub fn load(&mut self, path: &Path) -> Result<(), ClipsError> {
+        let path_str = path.to_str().ok_or(ClipsError::InvalidPathError)?;
+        let path_cstr = CString::new(path_str)?;
+        let load_error = unsafe { clips::Load(self.inner.raw, path_cstr.as_ptr()) };
+
+        match load_error {
+            clips::LoadError_LE_NO_ERROR => Ok(()),
+            clips::LoadError_LE_OPEN_FILE_ERROR => Err(ClipsError::LoadOpenFileError(path_str.to_owned())),
+            clips::LoadError_LE_PARSING_ERROR => Err(ClipsError::LoadParsingError(path_str.to_owned())),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Builds a single construct from a string.
+    ///
+    /// Similar to `load_from_str`, but for a single construct.
+    ///
+    /// # Arguments
+    ///
+    /// * `construct` - A CLIPS construct string (e.g., "(deftemplate foo (slot x))")
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipsError::InvalidStringError` if the string contains an interior NUL byte,
+    /// or `ClipsError::BuildParsingError` if the construct is invalid.
+    pub fn build(&mut self, construct: &str) -> Result<(), ClipsError> {
+        let construct_cstr = CString::new(construct)?;
+        let build_error = unsafe { clips::Build(self.inner.raw, construct_cstr.as_ptr()) };
+        match build_error {
+            clips::BuildError_BE_NO_ERROR => Ok(()),
+            clips::BuildError_BE_COULD_NOT_BUILD_ERROR | clips::BuildError_BE_CONSTRUCT_NOT_FOUND_ERROR | clips::BuildError_BE_PARSING_ERROR => Err(ClipsError::BuildParsingError(construct.to_owned())),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Resets the environment to its initial state.
+    ///
+    /// This executes deffacts and initial-fact, preparing the engine for rule execution.
+    pub fn reset(&mut self) {
+        unsafe { clips::Reset(self.inner.raw) };
+    }
+
+    /// Runs the inference engine until no more rules fire or the limit is reached.
+    ///
+    /// # Arguments
+    ///
+    /// * `limit` - Maximum number of rule firings. Use -1 for no limit.
+    ///
+    /// # Returns
+    ///
+    /// The number of rules that fired.
+    pub fn run(&mut self, limit: i64) -> i64 {
+        unsafe { clips::Run(self.inner.raw, limit) }
+    }
 }
 
 /// Errors that can occur when using the CLIPS environment.
@@ -155,6 +243,8 @@ pub enum ClipsError {
     AddUDFInvalidReturnTypeError(String),
     /// Invalid string error (contains the underlying NulError).
     InvalidStringError(std::ffi::NulError),
+    /// A file path was not valid UTF-8.
+    InvalidPathError,
     /// A fact or multifield belonged to a different environment.
     EnvironmentMismatchError,
 }
@@ -200,6 +290,7 @@ impl fmt::Display for ClipsError {
             ClipsError::AddUDFInvalidArgumentTypeError(s) => write!(f, "Invalid argument type for '{s}' UDF"),
             ClipsError::AddUDFInvalidReturnTypeError(s) => write!(f, "Invalid return type for '{s}' UDF"),
             ClipsError::InvalidStringError(e) => write!(f, "Invalid string: {}", e),
+            ClipsError::InvalidPathError => write!(f, "Path is not valid UTF-8"),
             ClipsError::EnvironmentMismatchError => write!(f, "Object belongs to a different CLIPS environment"),
         }
     }

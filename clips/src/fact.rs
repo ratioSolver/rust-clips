@@ -9,7 +9,7 @@ use std::{
 /// A fact in the CLIPS knowledge base.
 ///
 /// A fact is an instance of a template with specific slot values.
-/// Facts are automatically retracted when dropped.
+/// Facts can be asserted, modified, and retracted in the CLIPS environment.
 #[derive(Debug)]
 pub struct Fact {
     pub(crate) env: Rc<EnvironmentInner>,
