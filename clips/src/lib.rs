@@ -1002,7 +1002,7 @@ impl UDFContext {
     /// # Returns
     ///
     /// Some(value) if an argument is available and matches the expected type, None otherwise.
-    pub fn get_next_argument(&self, expected_type: Type) -> Option<ClipsValue> {
+    pub fn get_next_argument(&mut self, expected_type: Type) -> Option<ClipsValue> {
         let mut arg = std::mem::MaybeUninit::<clips::UDFValue>::uninit();
         if unsafe { clips::UDFNextArgument(self.raw, expected_type.0, arg.as_mut_ptr()) } { Some(unsafe { arg.assume_init().into() }) } else { None }
     }
@@ -1033,21 +1033,22 @@ pub enum ClipsValue {
     Multifield(Vec<ClipsValue>),
 }
 
-fn multifield_to_vec(multifield: *mut clips::Multifield) -> Vec<ClipsValue> {
-    if multifield.is_null() {
+fn multifield_slice_to_vec(multifield: *mut clips::Multifield, begin: usize, range: usize) -> Vec<ClipsValue> {
+    if multifield.is_null() || range == 0 {
         return Vec::new();
     }
 
     let length = unsafe { (*multifield).length };
-    if length == 0 {
+    let start = begin.min(length);
+    let end = start.saturating_add(range).min(length);
+    if start >= end {
         return Vec::new();
     }
 
     unsafe {
-        // `multifield::contents` is a C flexible array member (FAM).
-        // Bindgen exposes it as `[CLIPSValue; 1]`, so we must build the real slice manually.
+        // `multifield::contents` è un C flexible array member (FAM).
         let base = std::ptr::addr_of!((*multifield).contents) as *const clips::CLIPSValue;
-        std::slice::from_raw_parts(base, length).iter().copied().map(ClipsValue::from).collect::<Vec<_>>()
+        std::slice::from_raw_parts(base.add(start), end - start).iter().copied().map(ClipsValue::from).collect()
     }
 }
 
@@ -1055,17 +1056,21 @@ impl From<clips::clipsValue> for ClipsValue {
     fn from(value: clips::clipsValue) -> Self {
         match unsafe { (*value.__bindgen_anon_1.header).type_ as u32 } {
             clips::SYMBOL_TYPE => {
-                let value = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
-                ClipsValue::Symbol(value)
+                let s = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
+                ClipsValue::Symbol(s)
             }
             clips::STRING_TYPE => {
-                let value = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
-                ClipsValue::String(value)
+                let s = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
+                ClipsValue::String(s)
             }
             clips::FLOAT_TYPE => ClipsValue::Float(unsafe { (*value.__bindgen_anon_1.floatValue).contents }),
             clips::INTEGER_TYPE => ClipsValue::Integer(unsafe { (*value.__bindgen_anon_1.integerValue).contents }),
             clips::VOID_TYPE => ClipsValue::Void(),
-            clips::MULTIFIELD_TYPE => ClipsValue::Multifield(multifield_to_vec(unsafe { value.__bindgen_anon_1.multifieldValue })),
+            clips::MULTIFIELD_TYPE => {
+                let mf = unsafe { value.__bindgen_anon_1.multifieldValue };
+                let len = if mf.is_null() { 0 } else { unsafe { (*mf).length } };
+                ClipsValue::Multifield(multifield_slice_to_vec(mf, 0, len))
+            }
             _ => unreachable!(),
         }
     }
@@ -1075,17 +1080,20 @@ impl From<clips::UDFValue> for ClipsValue {
     fn from(value: clips::UDFValue) -> Self {
         match unsafe { (*value.__bindgen_anon_1.header).type_ as u32 } {
             clips::SYMBOL_TYPE => {
-                let value = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
-                ClipsValue::Symbol(value)
+                let s = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
+                ClipsValue::Symbol(s)
             }
             clips::STRING_TYPE => {
-                let value = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
-                ClipsValue::String(value)
+                let s = unsafe { CStr::from_ptr((*value.__bindgen_anon_1.lexemeValue).contents) }.to_string_lossy().into_owned();
+                ClipsValue::String(s)
             }
             clips::FLOAT_TYPE => ClipsValue::Float(unsafe { (*value.__bindgen_anon_1.floatValue).contents }),
             clips::INTEGER_TYPE => ClipsValue::Integer(unsafe { (*value.__bindgen_anon_1.integerValue).contents }),
             clips::VOID_TYPE => ClipsValue::Void(),
-            clips::MULTIFIELD_TYPE => ClipsValue::Multifield(multifield_to_vec(unsafe { value.__bindgen_anon_1.multifieldValue })),
+            clips::MULTIFIELD_TYPE => {
+                let mf = unsafe { value.__bindgen_anon_1.multifieldValue };
+                ClipsValue::Multifield(multifield_slice_to_vec(mf, value.begin, value.range))
+            }
             _ => unreachable!(),
         }
     }
