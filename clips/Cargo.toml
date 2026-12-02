@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 clips-sys = { path = "../clips-sys" }
+tracing = "0.1.44"

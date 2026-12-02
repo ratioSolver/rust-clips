@@ -283,6 +283,8 @@ pub enum ClipsError {
     MultifieldBuilderError(String),
     /// Failed to assert a fact built with the fact builder.
     AssertFactError,
+    /// Failed to retract a fact.
+    RetractFactError,
     /// Minimum number of arguments exceeds maximum for a UDF (contains the function name).
     AddUDFMinExceedsMaxError(String),
     /// Function name is already in use (contains the function name).
@@ -309,6 +311,7 @@ impl Display for ClipsError {
             ClipsError::PutSlotAllowedValuesError(s) => write!(f, "Allowed values error for slot: {s}"),
             ClipsError::MultifieldBuilderError(s) => write!(f, "Failed to create multifield builder: {s}"),
             ClipsError::AssertFactError => write!(f, "Failed to assert fact"),
+            ClipsError::RetractFactError => write!(f, "Failed to retract fact"),
             ClipsError::AddUDFMinExceedsMaxError(s) => write!(f, "Minimum number of arguments exceeds maximum for UDF '{s}'"),
             ClipsError::AddUDFFunctionNameInUseError(s) => write!(f, "Function name '{s}' is already in use for UDF"),
             ClipsError::AddUDFInvalidArgumentTypeError(s) => write!(f, "Invalid argument type for UDF '{s}'"),
@@ -406,6 +409,8 @@ impl Environment {
         let build_error = unsafe { clips::Build(self.raw, construct_cstr.as_ptr() as *const c_char) };
         match build_error {
             clips::BuildError_BE_NO_ERROR => Ok(()),
+            clips::BuildError_BE_COULD_NOT_BUILD_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
+            clips::BuildError_BE_CONSTRUCT_NOT_FOUND_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
             clips::BuildError_BE_PARSING_ERROR => Err(ClipsError::LoadParsingError(construct.to_owned()).into()),
             _ => unreachable!(),
         }
@@ -512,7 +517,12 @@ impl Environment {
     /// Some(fact) if assertion succeeds, None if it fails.
     pub fn assert_fact(&mut self, builder: FactBuilder) -> Result<Fact, ClipsError> {
         let raw = unsafe { clips::FBAssert(builder.raw) };
-        if raw.is_null() { Err(ClipsError::AssertFactError.into()) } else { Ok(Fact::new(self.raw, raw)) }
+        if raw.is_null() {
+            Err(ClipsError::AssertFactError.into())
+        } else {
+            unsafe { clips::RetainFact(raw) };
+            Ok(Fact { env: self.raw, raw })
+        }
     }
 
     /// Modifies a fact using a fact modifier built with `fact_modifier`.
@@ -527,6 +537,27 @@ impl Environment {
     pub fn modify_fact(&mut self, modifier: FactModifier) -> Result<Fact, ClipsError> {
         let raw = unsafe { clips::FMModify(modifier.raw) };
         if raw.is_null() { Err(ClipsError::AssertFactError.into()) } else { Ok(Fact::new(self.raw, raw)) }
+    }
+
+    /// Retracts a fact from the environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `fact` - The fact to retract
+    ///
+    /// # Returns
+    ///
+    /// Ok(()) if retraction succeeds, or an error if it fails.
+    pub fn retract_fact(&mut self, fact: Fact) -> Result<(), ClipsError> {
+        let retract_error = unsafe { clips::Retract(fact.raw) };
+        match retract_error {
+            clips::RetractError_RE_NO_ERROR => {
+                unsafe { clips::ReleaseFact(fact.raw) };
+                Ok(())
+            }
+            clips::RetractError_RE_COULD_NOT_RETRACT_ERROR => Err(ClipsError::RetractFactError.into()),
+            _ => unreachable!(),
+        }
     }
 
     /// Registers a user-defined function (UDF) in the environment.
@@ -898,15 +929,6 @@ impl Fact {
     fn new(env: *mut clips::Environment, raw: *mut clips::Fact) -> Self {
         unsafe { clips::RetainFact(raw) };
         Self { env, raw }
-    }
-}
-
-impl Drop for Fact {
-    fn drop(&mut self) {
-        unsafe {
-            clips::Retract(self.raw);
-            clips::ReleaseFact(self.raw)
-        };
     }
 }
 
