@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
 };
 
+/// A multifield value in the CLIPS knowledge base.
 #[derive(Debug)]
 pub struct Multifield {
     pub(crate) env: Rc<EnvironmentInner>,
@@ -35,6 +36,7 @@ impl Drop for Multifield {
     }
 }
 
+/// Builder for constructing multifield values.
 #[derive(Debug)]
 pub struct MultifieldBuilder<'env> {
     env: Rc<EnvironmentInner>,

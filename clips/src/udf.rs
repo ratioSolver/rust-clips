@@ -17,10 +17,12 @@ pub(super) struct UdfData {
     callback: Box<UdfCallback>,
 }
 
-/// Non-owning view of a CLIPS `Environment` passed to user-defined functions.
+/// Non-owning view of a CLIPS [`Environment`] passed to user-defined functions.
 ///
-/// Exposes safe fact and multifield operations while preventing destructive
+/// Exposes safe [`Fact`] and [`Multifield`] operations while preventing destructive
 /// actions (such as `clear`, `reset`, or dropping the environment) during rule execution.
+///
+/// [`Multifield`]: crate::Multifield
 #[derive(Debug)]
 pub struct UdfEnv<'a> {
     env: Rc<EnvironmentInner>,
@@ -32,14 +34,70 @@ impl<'a> UdfEnv<'a> {
         Self { env, _marker: PhantomData }
     }
 
-    /// Creates a fact builder for the specified deftemplate.
+    /// Creates a [`FactBuilder`] for the specified `deftemplate`.
+    ///
+    /// # Arguments
+    ///
+    /// * `template_name` - The name of the `deftemplate` for which to create a fact builder.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`ClipsError::InvalidStringError`] if `template_name` contains an interior NUL byte.
+    /// * Returns [`ClipsError::DeftemplateNotFoundError`] if the `deftemplate` does not exist in the environment.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate person (slot name))").unwrap();
+    ///
+    /// env.add_udf("add_person", vec![Type::VOID], 0, 0, vec![], |udf_env, _ctx| {
+    ///     udf_env
+    ///         .fact_builder("person").unwrap()
+    ///         .put_symbol("name", "Alice").unwrap()
+    ///         .assert().unwrap();
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn fact_builder<'b>(&'b mut self, template_name: &str) -> Result<FactBuilder<'b>, ClipsError> {
         let template_name_cstr = CString::new(template_name)?;
         let raw = unsafe { clips::CreateFactBuilder(self.env.raw, template_name_cstr.as_ptr()) };
         if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned())) } else { Ok(FactBuilder::new(self.env.clone(), raw)) }
     }
 
-    /// Creates a fact modifier for the specified fact.
+    /// Creates a [`FactModifier`] to update slot values of an existing [`Fact`].
+    ///
+    /// # Arguments
+    ///
+    /// * `fact` - The fact to modify.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`ClipsError::EnvironmentMismatchError`] if `fact` belongs to a different [`Environment`].
+    /// * Returns [`ClipsError::FactModifierError`] if the modifier cannot be created (for example, if `fact` has already been retracted).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+    ///
+    /// env.add_udf("birthday", vec![Type::VOID], 0, 0, vec![], |udf_env, _ctx| {
+    ///     let fact = udf_env
+    ///         .fact_builder("person").unwrap()
+    ///         .put_symbol("name", "Alice").unwrap()
+    ///         .put_int("age", 30).unwrap()
+    ///         .assert().unwrap();
+    ///
+    ///     udf_env
+    ///         .fact_modifier(&fact).unwrap()
+    ///         .put_int("age", 31).unwrap()
+    ///         .modify().unwrap();
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn fact_modifier<'b>(&'b mut self, fact: &Fact) -> Result<FactModifier<'b>, ClipsError> {
         if !Rc::ptr_eq(&self.env, &fact.env) {
             return Err(ClipsError::EnvironmentMismatchError);
@@ -48,13 +106,64 @@ impl<'a> UdfEnv<'a> {
         if raw.is_null() { Err(ClipsError::FactModifierError) } else { Ok(FactModifier::new(self.env.clone(), raw)) }
     }
 
-    /// Creates a multifield builder with the specified initial capacity.
+    /// Creates a [`MultifieldBuilder`] with the specified initial capacity.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - The initial capacity of the multifield.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`ClipsError::MultifieldBuilderError`] if the multifield builder cannot be created.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.add_udf("build_mf", vec![Type::VOID], 0, 0, vec![], |udf_env, _ctx| {
+    ///     let mf = udf_env
+    ///         .multifield_builder(2).unwrap()
+    ///         .put_int(1)
+    ///         .put_symbol("two").unwrap()
+    ///         .create();
+    ///     assert_eq!(mf.len(), 2);
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn multifield_builder<'b>(&'b mut self, size: usize) -> Result<MultifieldBuilder<'b>, ClipsError> {
         let raw = unsafe { clips::CreateMultifieldBuilder(self.env.raw, size) };
         if raw.is_null() { Err(ClipsError::MultifieldBuilderError(format!("Failed to create multifield builder with size {size}"))) } else { Ok(MultifieldBuilder::new(self.env.clone(), raw)) }
     }
 
-    /// Retracts a fact from the environment.
+    /// Retracts a [`Fact`] from the environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `fact` - The fact to retract.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`ClipsError::EnvironmentMismatchError`] if `fact` belongs to a different [`Environment`].
+    /// * Returns [`ClipsError::RetractFactError`] if the fact cannot be retracted.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate item (slot id))").unwrap();
+    ///
+    /// env.add_udf("create_and_retract", vec![Type::VOID], 0, 0, vec![], |udf_env, _ctx| {
+    ///     let fact = udf_env
+    ///         .fact_builder("item").unwrap()
+    ///         .put_int("id", 1).unwrap()
+    ///         .assert().unwrap();
+    ///
+    ///     udf_env.retract_fact(fact).unwrap();
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn retract_fact(&mut self, fact: Fact) -> Result<(), ClipsError> {
         if !Rc::ptr_eq(&self.env, &fact.env) {
             return Err(ClipsError::EnvironmentMismatchError);

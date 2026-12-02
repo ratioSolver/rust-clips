@@ -1,3 +1,215 @@
+//! # CLIPS - A Safe Rust Wrapper for the CLIPS Expert System
+//!
+//! This crate provides a safe, idiomatic Rust interface to the [CLIPS](https://clipsrules.net)
+//! inference engine. CLIPS (C Language Integrated Production System) is a tool for building
+//! expert systems and knowledge-based applications using rule-based reasoning.
+//!
+//! ## Overview
+//!
+//! CLIPS is a powerful expert system shell that allows you to:
+//! - Define facts and rules using a Lisp-like syntax
+//! - Build dynamic knowledge bases
+//! - Execute inference engines to draw conclusions
+//! - Integrate rule-based reasoning into Rust applications
+//!
+//! This crate wraps the low-level C API (`clips-sys`) with safe abstractions that handle
+//! memory management, string conversions, lifetime borrowing, and error handling automatically.
+//!
+//! ## Core Components
+//!
+//! - [`Environment`] - The main interface to a CLIPS inference engine instance
+//! - [`FactBuilder`] - Constructs and asserts facts following the builder pattern
+//! - [`FactModifier`] - Modifies slot values of an existing fact
+//! - [`Fact`] - Represents a retained handle to a fact in the knowledge base
+//! - [`MultifieldBuilder`] - Builds ordered collections of values
+//! - [`Multifield`] - Represents a retained collection of values
+//! - [`ClipsValue`] - An enum representing CLIPS value types
+//! - [`UdfEnv`] - Non-owning environment view passed to user-defined functions
+//! - [`UDFContext`] - Context for user-defined functions to read arguments
+//! - [`Type`] - Bitmask specification for UDF argument and return types
+//! - [`ClipsError`] - Error types that can occur during operations
+//!
+//! ## Quick Start
+//!
+//! ### Creating an Environment
+//!
+//! ```
+//! use clips::Environment;
+//!
+//! let mut env = Environment::new().unwrap();
+//! ```
+//!
+//! ### Loading CLIPS Code
+//!
+//! You can load CLIPS constructs (templates, rules, facts) from strings or files:
+//!
+//! ```
+//! # use clips::Environment;
+//! # let mut env = Environment::new().unwrap();
+//! // Load from a string
+//! env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+//!
+//! // Or load from a file
+//! // env.load(std::path::Path::new("knowledge.clp")).unwrap();
+//! ```
+//!
+//! ### Working with Facts
+//!
+//! Facts are instances of templates. Use [`FactBuilder`] to populate slots and assert the fact:
+//!
+//! ```
+//! # use clips::Environment;
+//! # let mut env = Environment::new().unwrap();
+//! # env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+//! let fact = env.fact_builder("person").unwrap()
+//!     .put_symbol("name", "Alice").unwrap()
+//!     .put_int("age", 30).unwrap()
+//!     .assert().unwrap();
+//! ```
+//!
+//! ### Modifying and Retracting Facts
+//!
+//! Use [`FactModifier`] to update slot values of an existing fact, or [`Environment::retract_fact`]
+//! to remove it from the knowledge base:
+//!
+//! ```
+//! # use clips::Environment;
+//! # let mut env = Environment::new().unwrap();
+//! # env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+//! # let fact = env.fact_builder("person").unwrap()
+//! #     .put_symbol("name", "Alice").unwrap()
+//! #     .put_int("age", 30).unwrap()
+//! #     .assert().unwrap();
+//! let updated = env.fact_modifier(&fact).unwrap()
+//!     .put_int("age", 31).unwrap()
+//!     .modify().unwrap();
+//!
+//! env.retract_fact(updated).unwrap();
+//! ```
+//!
+//! ### Running the Inference Engine
+//!
+//! ```
+//! # use clips::Environment;
+//! # let mut env = Environment::new().unwrap();
+//! # env.load_from_str("(deffacts startup (initial-fact))").unwrap();
+//! env.reset();
+//! let rule_count = env.run(-1);  // Run all rules (-1 = unlimited)
+//! println!("Fired {} rules", rule_count);
+//! ```
+//!
+//! ### User-Defined Functions (UDFs)
+//!
+//! Register Rust closures to be callable from CLIPS rules:
+//!
+//! ```
+//! # use clips::{Environment, Type, ClipsValue};
+//! # let mut env = Environment::new().unwrap();
+//! env.add_udf(
+//!     "double",
+//!     vec![Type::INTEGER | Type::VOID],
+//!     1,
+//!     1,
+//!     vec![vec![Type::INTEGER]],
+//!     |_env, ctx| {
+//!         if let Some(ClipsValue::Integer(n)) = ctx.get_next_argument(Type::INTEGER) {
+//!             ClipsValue::Integer(n * 2)
+//!         } else {
+//!             ClipsValue::Void()
+//!         }
+//!     },
+//! ).unwrap();
+//!
+//! env.load_from_str("(defrule test_rule => (printout t (double 21)))").unwrap();
+//! ```
+//!
+//! ### Working with Multifields
+//!
+//! Multifields are ordered collections that can hold mixed types:
+//!
+//! ```
+//! # use clips::Environment;
+//! # let mut env = Environment::new().unwrap();
+//! let mf = env.multifield_builder(3).unwrap()
+//!     .put_int(42)
+//!     .put_symbol("test").unwrap()
+//!     .put_float(3.14)
+//!     .create();
+//!
+//! println!("Multifield length: {}", mf.len());
+//! ```
+//!
+//! ## Value Types
+//!
+//! CLIPS supports several primitive types, mirrored by [`ClipsValue`]:
+//!
+//! - **Symbol**: Unquoted atoms (e.g., `red`, `john`)
+//! - **String**: Quoted text (e.g., `"hello world"`)
+//! - **Integer**: 64-bit signed integers
+//! - **Float**: 64-bit floating-point numbers
+//! - **Multifield**: Ordered collections of values
+//! - **Void**: No return value or empty result
+//!
+//! ## Memory Management & Lifetimes
+//!
+//! This crate manages CLIPS resources automatically:
+//!
+//! - **`Environment`, `Fact`, and `Multifield`**: Share an internal reference-counted handle to the
+//!   underlying CLIPS environment. Dropping a `Fact` or `Multifield` releases its CLIPS reference
+//!   count (`ReleaseFact` / `ReleaseMultifield`), while `DestroyEnvironment` runs only after all
+//!   handles have been dropped. Note that dropping a `Fact` does **not** retract it from the
+//!   knowledge base; call [`Environment::retract_fact`] to retract it explicitly.
+//! - **Builders (`FactBuilder`, `FactModifier`, `MultifieldBuilder`)**: Borrow the environment
+//!   mutably (`'env`) so they cannot outlive it or overlap with other environment mutations, and
+//!   automatically dispose of their C builder structures when dropped.
+//!
+//! ## Thread Safety
+//!
+//! CLIPS environments are single-threaded (`!Send` and `!Sync`). Each thread must create and use
+//! its own [`Environment`] instance, coordinating across threads via message passing if needed.
+//!
+//! ## Limitations and Considerations
+//!
+//! - Strings passed to CLIPS must not contain interior NUL bytes (`\0`), or [`ClipsError::InvalidStringError`] is returned.
+//! - File paths passed to [`Environment::load`] must be valid UTF-8, or [`ClipsError::InvalidPathError`] is returned.
+//! - CLIPS symbols and construct names are case-sensitive unless configured otherwise in CLIPS.
+//! - Type checking for UDFs happens at the CLIPS level; ensure your Rust closure handles all declared argument types.
+//!
+//! ## Complete Example
+//!
+//! ```
+//! use clips::Environment;
+//!
+//! fn main() -> Result<(), clips::ClipsError> {
+//!     let mut env = Environment::new()?;
+//!
+//!     // Define a template for animals
+//!     env.load_from_str(
+//!         "(deftemplate animal (slot species) (slot legs) (slot flies))"
+//!     )?;
+//!
+//!     // Define a rule for classification
+//!     env.load_from_str(
+//!         "(defrule classify-bird
+//!             (animal (species ?name) (legs 2) (flies yes))
+//!             =>
+//!             (printout t ?name \" is a bird\" crlf))"
+//!     )?;
+//!
+//!     // Assert a fact
+//!     env.fact_builder("animal")?
+//!         .put_symbol("species", "sparrow")?
+//!         .put_int("legs", 2)?
+//!         .put_symbol("flies", "yes")?
+//!         .assert()?;
+//!
+//!     // Run the inference engine
+//!     env.run(-1);
+//!
+//!     Ok(())
+//! }
+//! ```
+
 use clips_sys::clips;
 pub use fact::{Fact, FactBuilder, FactModifier};
 use std::{
@@ -29,6 +241,7 @@ impl Drop for EnvironmentInner {
     }
 }
 
+/// Represents a CLIPS environment, managing the underlying CLIPS instance and its resources.
 #[derive(Debug)]
 pub struct Environment {
     inner: Rc<EnvironmentInner>,
@@ -45,22 +258,37 @@ impl Environment {
         if raw.is_null() { Err(ClipsError::CreateEnvironmentError) } else { Ok(Self { inner: Rc::new(EnvironmentInner { raw, udfs: std::cell::RefCell::new(Vec::new()) }) }) }
     }
 
-    /// Creates a fact builder for the specified deftemplate.
+    /// Creates a [`FactBuilder`] for the specified `deftemplate`.
     ///
     /// # Arguments
     ///
-    /// * `template_name` - The name of the deftemplate for which to create a fact builder.
+    /// * `template_name` - The name of the `deftemplate` for which to create a fact builder.
     ///
     /// # Errors
     ///
-    /// Returns `ClipsError::DeftemplateNotFoundError` if the deftemplate does not exist in the environment.
+    /// * Returns [`ClipsError::InvalidStringError`] if `template_name` contains an interior NUL byte.
+    /// * Returns [`ClipsError::DeftemplateNotFoundError`] if the `deftemplate` does not exist in the environment.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::Environment;
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+    ///
+    /// let fact = env
+    ///     .fact_builder("person").unwrap()
+    ///     .put_symbol("name", "Alice").unwrap()
+    ///     .put_int("age", 30).unwrap()
+    ///     .assert().unwrap();
+    /// ```
     pub fn fact_builder<'env>(&'env mut self, template_name: &str) -> Result<FactBuilder<'env>, ClipsError> {
         let template_name_cstr = CString::new(template_name)?;
         let raw = unsafe { clips::CreateFactBuilder(self.inner.raw, template_name_cstr.as_ptr()) };
         if raw.is_null() { Err(ClipsError::DeftemplateNotFoundError(template_name.to_owned())) } else { Ok(FactBuilder::new(self.inner.clone(), raw)) }
     }
 
-    /// Creates a fact modifier for the specified fact.
+    /// Creates a [`FactModifier`] to update slot values of an existing [`Fact`].
     ///
     /// # Arguments
     ///
@@ -68,7 +296,27 @@ impl Environment {
     ///
     /// # Errors
     ///
-    /// Returns `ClipsError::FactModifierError` if the fact cannot be modified.
+    /// * Returns [`ClipsError::EnvironmentMismatchError`] if `fact` belongs to a different [`Environment`].
+    /// * Returns [`ClipsError::FactModifierError`] if the modifier cannot be created (for example, if `fact` has already been retracted).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::Environment;
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate person (slot name) (slot age))").unwrap();
+    ///
+    /// let fact = env
+    ///     .fact_builder("person").unwrap()
+    ///     .put_symbol("name", "Alice").unwrap()
+    ///     .put_int("age", 30).unwrap()
+    ///     .assert().unwrap();
+    ///
+    /// let updated = env
+    ///     .fact_modifier(&fact).unwrap()
+    ///     .put_int("age", 31).unwrap()
+    ///     .modify().unwrap();
+    /// ```
     pub fn fact_modifier<'env>(&'env mut self, fact: &Fact) -> Result<FactModifier<'env>, ClipsError> {
         if !Rc::ptr_eq(&self.inner, &fact.env) {
             return Err(ClipsError::EnvironmentMismatchError);
@@ -77,29 +325,64 @@ impl Environment {
         if raw.is_null() { Err(ClipsError::FactModifierError) } else { Ok(FactModifier::new(self.inner.clone(), raw)) }
     }
 
-    /// Creates a multifield builder with the specified size.
+    /// Creates a [`MultifieldBuilder`] with the specified initial capacity.
     ///
     /// # Arguments
     ///
-    /// * `size` - The number of elements the multifield will contain.
+    /// * `size` - The initial capacity of the multifield.
     ///
     /// # Errors
     ///
-    /// Returns `ClipsError::MultifieldBuilderError` if the multifield builder cannot be created.
+    /// * Returns [`ClipsError::MultifieldBuilderError`] if the multifield builder cannot be created.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.add_udf("build_mf", vec![Type::VOID], 0, 0, vec![], |env, _ctx| {
+    ///     let mf = env
+    ///         .multifield_builder(2).unwrap()
+    ///         .put_int(1)
+    ///         .put_symbol("two").unwrap()
+    ///         .create();
+    ///     assert_eq!(mf.len(), 2);
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn multifield_builder<'env>(&'env mut self, size: usize) -> Result<MultifieldBuilder<'env>, ClipsError> {
         let raw = unsafe { clips::CreateMultifieldBuilder(self.inner.raw, size) };
         if raw.is_null() { Err(ClipsError::MultifieldBuilderError(format!("Failed to create multifield builder with size {size}"))) } else { Ok(MultifieldBuilder::new(self.inner.clone(), raw)) }
     }
 
-    /// Retracts a fact from the environment.
+    /// Retracts a [`Fact`] from the environment.
     ///
     /// # Arguments
     ///
-    /// * `fact` - The fact to retract
+    /// * `fact` - The fact to retract.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// `Ok(())` if retraction succeeds, or an error if it fails.
+    /// * Returns [`ClipsError::EnvironmentMismatchError`] if `fact` belongs to a different [`Environment`].
+    /// * Returns [`ClipsError::RetractFactError`] if the fact cannot be retracted.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use clips::{Environment, Type, ClipsValue};
+    /// # let mut env = Environment::new().unwrap();
+    /// env.load_from_str("(deftemplate item (slot id))").unwrap();
+    ///
+    /// env.add_udf("create_and_retract", vec![Type::VOID], 0, 0, vec![], |env, _ctx| {
+    ///     let fact = env
+    ///         .fact_builder("item").unwrap()
+    ///         .put_int("id", 1).unwrap()
+    ///         .assert().unwrap();
+    ///
+    ///     env.retract_fact(fact).unwrap();
+    ///     ClipsValue::Void()
+    /// }).unwrap();
+    /// ```
     pub fn retract_fact(&mut self, fact: Fact) -> Result<(), ClipsError> {
         if !Rc::ptr_eq(&self.inner, &fact.env) {
             return Err(ClipsError::EnvironmentMismatchError);
