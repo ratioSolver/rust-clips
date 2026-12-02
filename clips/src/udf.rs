@@ -71,25 +71,25 @@ impl<'a> UdfEnv<'a> {
 ///
 /// Multiple types can be combined using bitwise OR (`|`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Type(u32);
+pub struct Type(pub u32);
 
 const CODES: &[(u32, char)] = &[(clips::CLIPSType_BOOLEAN_BIT, 'b'), (clips::CLIPSType_INTEGER_BIT, 'l'), (clips::CLIPSType_FLOAT_BIT, 'd'), (clips::CLIPSType_STRING_BIT, 's'), (clips::CLIPSType_SYMBOL_BIT, 'y'), (clips::CLIPSType_VOID_BIT, 'v'), (clips::CLIPSType_MULTIFIELD_BIT, 'm')];
 
 impl Type {
     /// Boolean type.
-    pub const BOOLEAN: u32 = clips::CLIPSType_BOOLEAN_BIT;
+    pub const BOOLEAN: Self = Self(clips::CLIPSType_BOOLEAN_BIT);
     /// Symbol (unquoted atom) type.
-    pub const SYMBOL: u32 = clips::CLIPSType_SYMBOL_BIT;
+    pub const SYMBOL: Self = Self(clips::CLIPSType_SYMBOL_BIT);
     /// String (quoted) type.
-    pub const STRING: u32 = clips::CLIPSType_STRING_BIT;
+    pub const STRING: Self = Self(clips::CLIPSType_STRING_BIT);
     /// Float type.
-    pub const FLOAT: u32 = clips::CLIPSType_FLOAT_BIT;
+    pub const FLOAT: Self = Self(clips::CLIPSType_FLOAT_BIT);
     /// Integer type.
-    pub const INTEGER: u32 = clips::CLIPSType_INTEGER_BIT;
+    pub const INTEGER: Self = Self(clips::CLIPSType_INTEGER_BIT);
     /// Void (no return value) type.
-    pub const VOID: u32 = clips::CLIPSType_VOID_BIT;
+    pub const VOID: Self = Self(clips::CLIPSType_VOID_BIT);
     /// Multifield (collection) type.
-    pub const MULTIFIELD: u32 = clips::CLIPSType_MULTIFIELD_BIT;
+    pub const MULTIFIELD: Self = Self(clips::CLIPSType_MULTIFIELD_BIT);
 
     fn format(mask: &Type) -> String {
         if mask.0 == 0 {

@@ -124,7 +124,8 @@ impl Environment {
     ///
     /// # Errors
     ///
-    /// Returns various `ClipsError` variants if the UDF registration fails.
+    /// Returns [`ClipsError::InvalidStringError`] if `name` contains an interior NUL byte,
+    /// or one of the `AddUDF*` variants if CLIPS rejects the registration.
     ///
     /// # Example
     ///
@@ -133,12 +134,12 @@ impl Environment {
     /// # let mut env = Environment::new().unwrap();
     /// env.add_udf(
     ///     "double",
-    ///     vec![Type(Type::VOID), Type(Type::INTEGER)],
+    ///     vec![Type::VOID | Type::INTEGER],
     ///     1,
     ///     1,
-    ///     vec![vec![Type(Type::INTEGER)]],
+    ///     vec![vec![Type::INTEGER]],
     ///     |_env, ctx| {
-    ///         if let Some(ClipsValue::Integer(n)) = ctx.get_next_argument(Type(Type::INTEGER)) {
+    ///         if let Some(ClipsValue::Integer(n)) = ctx.get_next_argument(Type::INTEGER) {
     ///             ClipsValue::Integer(n * 2)
     ///         } else {
     ///             ClipsValue::Void()
@@ -512,7 +513,7 @@ mod tests {
         let called = Arc::new(AtomicBool::new(false));
         let called_clone = called.clone();
 
-        env.add_udf("test_udf", vec![Type(Type::VOID)], 0, 0, vec![], move |_env, _ctx| {
+        env.add_udf("test_udf", vec![Type::VOID], 0, 0, vec![], move |_env, _ctx| {
             called_clone.store(true, Ordering::SeqCst);
             ClipsValue::Void()
         })
@@ -530,8 +531,8 @@ mod tests {
         let value = Arc::new(AtomicI64::new(0));
         let value_clone = value.clone();
 
-        env.add_udf("test_udf_args", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::INTEGER)]], move |_env, ctx| {
-            let arg = ctx.get_next_argument(Type(Type::INTEGER)).unwrap();
+        env.add_udf("test_udf_args", vec![Type::VOID], 1, 1, vec![vec![Type::INTEGER]], move |_env, ctx| {
+            let arg = ctx.get_next_argument(Type::INTEGER).unwrap();
             if let ClipsValue::Integer(i) = arg {
                 value_clone.store(i, Ordering::SeqCst);
             }
@@ -553,9 +554,9 @@ mod tests {
         let called_clone = called.clone();
         let valid_clone = valid.clone();
 
-        env.add_udf("test_udf_multifield", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+        env.add_udf("test_udf_multifield", vec![Type::VOID], 1, 1, vec![vec![Type::MULTIFIELD]], move |_env, ctx| {
             called_clone.store(true, Ordering::SeqCst);
-            let arg = ctx.get_next_argument(Type(Type::MULTIFIELD)).unwrap();
+            let arg = ctx.get_next_argument(Type::MULTIFIELD).unwrap();
             let is_valid = match arg {
                 ClipsValue::Multifield(vals) => vals.len() == 4 && matches!(vals[0], ClipsValue::Integer(1)) && matches!(vals[1], ClipsValue::Float(v) if (v - 2.5).abs() < f64::EPSILON) && matches!(vals[2], ClipsValue::Symbol(ref s) if s == "hello") && matches!(vals[3], ClipsValue::String(ref s) if s == "world"),
                 _ => false,
@@ -580,9 +581,9 @@ mod tests {
         let called_clone = called.clone();
         let len_clone = len.clone();
 
-        env.add_udf("test_udf_empty_multifield", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
+        env.add_udf("test_udf_empty_multifield", vec![Type::VOID], 1, 1, vec![vec![Type::MULTIFIELD]], move |_env, ctx| {
             called_clone.store(true, Ordering::SeqCst);
-            let arg = ctx.get_next_argument(Type(Type::MULTIFIELD)).unwrap();
+            let arg = ctx.get_next_argument(Type::MULTIFIELD).unwrap();
             let length = match arg {
                 ClipsValue::Multifield(vals) => vals.len(),
                 _ => usize::MAX,
@@ -605,10 +606,10 @@ mod tests {
         let seen = Arc::new(AtomicBool::new(false));
         let seen_clone = seen.clone();
 
-        env.add_udf("make_mf", vec![Type(Type::MULTIFIELD)], 0, 0, vec![], |_env, _ctx| ClipsValue::Multifield(vec![ClipsValue::Integer(10), ClipsValue::Multifield(vec![ClipsValue::Symbol("ok".into())])])).unwrap();
+        env.add_udf("make_mf", vec![Type::MULTIFIELD], 0, 0, vec![], |_env, _ctx| ClipsValue::Multifield(vec![ClipsValue::Integer(10), ClipsValue::Multifield(vec![ClipsValue::Symbol("ok".into())])])).unwrap();
 
-        env.add_udf("check_mf", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
-            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type(Type::MULTIFIELD)) {
+        env.add_udf("check_mf", vec![Type::VOID], 1, 1, vec![vec![Type::MULTIFIELD]], move |_env, ctx| {
+            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type::MULTIFIELD) {
                 let ok = vals.len() == 2 && matches!(vals[0], ClipsValue::Integer(10)) && matches!(vals[1], ClipsValue::Symbol(ref s) if s == "ok");
                 seen_clone.store(ok, Ordering::SeqCst);
             }
@@ -627,8 +628,8 @@ mod tests {
         let sum = Arc::new(AtomicI64::new(-1));
         let sum_clone = sum.clone();
 
-        env.add_udf("sum_mf", vec![Type(Type::VOID)], 1, 1, vec![vec![Type(Type::MULTIFIELD)]], move |_env, ctx| {
-            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type(Type::MULTIFIELD)) {
+        env.add_udf("sum_mf", vec![Type::VOID], 1, 1, vec![vec![Type::MULTIFIELD]], move |_env, ctx| {
+            if let Some(ClipsValue::Multifield(vals)) = ctx.get_next_argument(Type::MULTIFIELD) {
                 let total: i64 = vals
                     .into_iter()
                     .filter_map(|v| match v {
@@ -659,12 +660,12 @@ mod tests {
         let after = Arc::new(AtomicBool::new(false));
         let after_clone = after.clone();
 
-        env.add_udf("boom", vec![Type(Type::VOID)], 0, 0, vec![], |_env, _ctx| {
+        env.add_udf("boom", vec![Type::VOID], 0, 0, vec![], |_env, _ctx| {
             panic!("simulated udf panic");
         })
         .unwrap();
 
-        env.add_udf("mark", vec![Type(Type::VOID)], 0, 0, vec![], move |_env, _ctx| {
+        env.add_udf("mark", vec![Type::VOID], 0, 0, vec![], move |_env, _ctx| {
             after_clone.store(true, Ordering::SeqCst);
             ClipsValue::Void()
         })
